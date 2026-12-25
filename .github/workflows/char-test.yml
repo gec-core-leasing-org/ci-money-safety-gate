@@ -69,7 +69,9 @@ jobs:
     services:
       postgres:
         image: postgres:16-alpine
-        env: { POSTGRES_PASSWORD: postgres, POSTGRES_DB: chartest }
+        # fsync=off: DB นี้ทิ้งหลังจบ job จึงไม่ต้องทนไฟดับ · ดิสก์ของ runner ใช้ ~8-16ms ต่อ fsync
+        # และชุดเทสต์ FA สั่ง sync ~80,000 ครั้งต่อรอบ (วัด 2026-12-25) · ห้ามลอกไปใช้กับ DB ที่เก็บข้อมูลจริง
+        env: { POSTGRES_PASSWORD: postgres, POSTGRES_DB: chartest, POSTGRES_INITDB_ARGS: "-c fsync=off" }
         # host port เดี่ยว (ไม่มี `:`) = ให้ Docker สุ่มพอร์ตให้ แล้วอ่านค่าจริงด้วย
         # `job.services.postgres.ports['5432']` — บน ubuntu-latest ไม่ต่างกันเพราะ VM ใช้แล้วทิ้ง
         # แต่บน self-hosted host คือเครื่อง integration env จริง การจองพอร์ตตายตัว
