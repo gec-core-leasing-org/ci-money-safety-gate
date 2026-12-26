@@ -58,6 +58,19 @@ on:
         required: false
         type: number
         default: 360
+      shard-package:
+        # package เดียว (เช่น "./service/") ที่จะแบ่งเทสต์เป็น `shards` ส่วน รันพร้อมกัน ส่วนละ DB
+        # ว่าง = ไม่แบ่ง (พฤติกรรมเดิม) · ห้ามใส่ package นี้ซ้ำใน `test-path`
+        #
+        # ทำไมถึงต้องมี: เทสต์เดินสัญญาหลายเดือนยิง query ~65,000 ครั้งต่อเทสต์ เวลาเกือบทั้งหมดคือรอรับส่ง
+        # (DB ทำงานจริง 3.4 จาก 29 วินาที) financial-accounting-service/service ชนเพดาน 40m ทั้งที่ไม่มีเทสต์ตก
+        required: false
+        type: string
+        default: ""
+      shards:
+        required: false
+        type: number
+        default: 2
     secrets:
       checkout_token:                                     # PAT w/ contents:read on the two private sibling repos
         required: false                                   # (db-migration-service + testdb-harness). Falls back to
@@ -139,6 +152,44 @@ jobs:
           # ใส่ DSN ที่ step-level env ไม่ผ่าน $GITHUB_ENV (จะทำให้ DSN ตกเป็นไฟล์ 644 บนเครื่องที่ใช้ร่วมกัน)
           APPLY_DSN: postgres://postgres:postgres@${{ steps.pg.outputs.ip }}:5432/chartest?sslmode=disable
         run: go run ./cmd/apply
+      # ต้องอยู่ก่อนเทสต์ชุดหลัก: DB ของแต่ละส่วนคัดจาก chartest ที่ยังสะอาดและไม่มีใครต่ออยู่
+      - name: char test แบ่งส่วน (ส่วนละ DB รันพร้อมกัน)
+        if: inputs.shard-package != ''
+        env:
+          DSN_BASE: postgres://postgres:postgres@${{ steps.pg.outputs.ip }}:5432
+          DSN_ENV_NAME: ${{ inputs.dsn-env-name }}
+          PG_ID: ${{ job.services.postgres.id }}
+          SHARD_PKG: ${{ inputs.shard-package }}
+          SHARDS: ${{ inputs.shards }}
+          TEST_PATTERN: ${{ inputs.test-pattern }}
+          TEST_TIMEOUT: ${{ inputs.test-timeout || '10m' }}
+        run: |
+          w="$(mktemp -d)"; trap 'rm -r "$w"' EXIT
+          go test -c -race -o "$w/t.bin" "$SHARD_PKG"
+          cd "$SHARD_PKG"
+          "$w/t.bin" -test.list "$TEST_PATTERN" | grep '^Test' > "$w/names" || true
+          want="$(wc -l < "$w/names" | tr -d ' ')"
+          [ "$want" -gt 0 ] || { echo "::error::ไม่พบเทสต์ใน $SHARD_PKG"; exit 1; }
+          for i in $(seq 1 "$SHARDS"); do
+            docker exec "$PG_ID" createdb -U postgres -T "chartest" "chartest_s$i"
+          done
+          pids=()
+          for i in $(seq 1 "$SHARDS"); do
+            re="$(awk -v n="$SHARDS" -v i="$i" 'NR%n==i%n' "$w/names" | paste -sd'|' -)"
+            env "$DSN_ENV_NAME=$DSN_BASE/chartest_s$i?sslmode=disable" "$w/t.bin" -test.paniconexit0 -test.v \
+              -test.timeout "$TEST_TIMEOUT" -test.run "^($re)\$" > "$w/s$i.out" 2>&1 &
+            pids+=($!)
+          done
+          bad=0
+          for i in $(seq 1 "$SHARDS"); do
+            wait "${pids[$((i-1))]}" || { bad=1; echo "::error::ส่วนที่ $i แดง"; }
+          done
+          cat "$w"/s*.out
+          # ทุกเทสต์ในรายชื่อต้องมีผล — กันส่วนที่ตกหล่นแล้วเขียวหลอก
+          got="$(cat "$w"/s*.out | grep -cE '^--- (PASS|FAIL|SKIP): ' || true)"
+          echo "char test แบ่ง $SHARDS ส่วน: มีผล $got จาก $want เทสต์"
+          [ "$bad" -eq 0 ] || exit 1
+          [ "$got" -eq "$want" ] || { echo "::error::เทสต์ไม่ครบ ($got/$want)"; exit 1; }
       - name: char test (DB-write round-trip) + assert it actually ran
         env:
           CHARTEST_DSN: postgres://postgres:postgres@${{ steps.pg.outputs.ip }}:5432/chartest?sslmode=disable
