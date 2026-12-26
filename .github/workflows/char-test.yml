@@ -71,6 +71,13 @@ on:
         required: false
         type: number
         default: 2
+      slow-tests:
+        # ชื่อเทสต์ที่ช้าสุด คั่นด้วยช่องว่าง เรียงช้าสุดก่อน — แจกให้คนละส่วนก่อนเทสต์ที่เหลือ
+        # แบ่งตามลำดับชื่ออย่างเดียวได้ส่วนที่ต่างกันสองเท่า (FA run 51969556611: 16/16/32/23 นาที)
+        # ชื่อที่ไม่มีจริงถูกข้าม ไม่ทำให้เทสต์ขาดหรือซ้ำ
+        required: false
+        type: string
+        default: ""
     secrets:
       checkout_token:                                     # PAT w/ contents:read on the two private sibling repos
         required: false                                   # (db-migration-service + testdb-harness). Falls back to
@@ -161,13 +168,18 @@ jobs:
           PG_ID: ${{ job.services.postgres.id }}
           SHARD_PKG: ${{ inputs.shard-package }}
           SHARDS: ${{ inputs.shards }}
+          SLOW_TESTS: ${{ inputs.slow-tests }}
           TEST_PATTERN: ${{ inputs.test-pattern }}
           TEST_TIMEOUT: ${{ inputs.test-timeout || '10m' }}
         run: |
           w="$(mktemp -d)"; trap 'rm -r "$w"' EXIT
           go test -c -race -o "$w/t.bin" "$SHARD_PKG"
           cd "$SHARD_PKG"
-          "$w/t.bin" -test.list "$TEST_PATTERN" | grep '^Test' > "$w/names" || true
+          "$w/t.bin" -test.list "$TEST_PATTERN" | grep '^Test' > "$w/all" || true
+          tr -s ' \n' '\n' <<< "$SLOW_TESTS" | awk 'NR==FNR{all[$0]; next} NF && ($0 in all)' "$w/all" - > "$w/slow"
+          awk 'NR==FNR{slow[$0]; print; next} !($0 in slow)' "$w/slow" "$w/all" > "$w/names"
+          # แฟ้มแรกว่าง awk นับแฟ้มที่สองเป็นแฟ้มแรก: ไม่มีเทสต์ช้า = ใช้รายชื่อเดิม
+          [ -s "$w/slow" ] || cp "$w/all" "$w/names"
           want="$(wc -l < "$w/names" | tr -d ' ')"
           [ "$want" -gt 0 ] || { echo "::error::ไม่พบเทสต์ใน $SHARD_PKG"; exit 1; }
           for i in $(seq 1 "$SHARDS"); do
