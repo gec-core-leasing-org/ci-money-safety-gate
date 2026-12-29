@@ -44,4 +44,8 @@ g=$?
 printf 'datastore/agreement_balance.go\n' >"$tmp/bal.files"
 run "agreement_balance .go without test -> fail (new pattern)" "$tmp/bal.files" 1
 
+# รายการเทสต์ยาวกว่า pipe buffer และเจอตั้งแต่บรรทัดแรก: ต้องผ่านทุกครั้ง (เคยแดงสุ่มเพราะ SIGPIPE + pipefail)
+{ printf 'finance/calc.go\nfinance/calc_test.go\n'; for i in $(seq 1 4000); do printf 'some/long/directory/name/number%s/x_test.go\n' "$i"; done; } >"$tmp/long.files"
+run "match on first of many test dirs -> pass" "$tmp/long.files" 0
+
 echo "== $pass passed / $fail failed =="; [[ "$fail" == 0 ]]
