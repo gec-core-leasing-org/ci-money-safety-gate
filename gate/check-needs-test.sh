@@ -37,6 +37,7 @@ while IFS= read -r f; do
   [[ "$f" == *.go && "$f" != *_test.go ]] || continue
   in_money "$f" || continue
   d="$(dirname "$f")"
-  printf '%s\n' "$test_dirs" | grep -qxF "$d" || { echo "❌ money file without sibling test: $f"; violation=1; }
+  # here-string ไม่ใช่ pipe: grep -q ปิดก่อน printf เขียนจบ → SIGPIPE + pipefail = แดงหลอกแบบสุ่ม
+  grep -qxF "$d" <<<"$test_dirs" || { echo "❌ money file without sibling test: $f"; violation=1; }
 done <<<"$files"
 exit $violation
